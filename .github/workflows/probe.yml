@@ -31,7 +31,7 @@ jobs:
             implementation 'net.fabricmc:fabric-loader:0.20.1'
             implementation 'net.fabricmc.fabric-api:fabric-api:0.170.0+26.3'
           }
-          fabricApi { configureTests { createSourceSet = true; modId = 'probe-test'; enableGameTests = false; enableClientGameTests = true; eula = true } }
+          fabricApi { configureTests { createSourceSet = true; modId = 'probe-test'; enableGameTests = false; enableClientGameTests = true } }
           tasks.register('printCp') { def cp = sourceSets.main.compileClasspath; def gt = sourceSets.gametest.compileClasspath; doLast { println 'CP=' + (cp.files + gt.files).join(':') } }
           B
           gradle -q printCp > cp.txt 2> gradle.err || { tail -50 gradle.err; exit 1; }
@@ -40,20 +40,25 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           CP=$(cat cp)
+          j(){ javap -classpath "$CP" "$@" 2>&1; }
           tr ':' '\n' < cp > jars
-          MC=$(grep -E 'minecraft.*(merged|clientonly|client)' jars | head -1)
-          : > all.txt
-          for j in $(grep -E 'minecraft' jars); do unzip -Z1 "$j" '*.class' 2>/dev/null >> all.txt || true; done
-          { echo "== jars"; grep -E 'minecraft|fabric-(rendering|key|networking|screen|client-gametest)' jars | xargs -n1 basename;
-            echo "== version.json"; for j in $(grep minecraft jars); do unzip -p "$j" version.json 2>/dev/null && break; done; echo;
-            echo "== gui classes"; grep -E '^net/minecraft/client/gui/(GuiGraphics[A-Za-z]*|Gui|Font|screens/[A-Za-z]*(Title|Connect|Chat|Pause|Join|Multiplayer)[A-Za-z]*Screen|screens/Screen)\.class' all.txt | sort -u;
-            grep -E '^net/minecraft/client/gui/components/(Button|EditBox|AbstractWidget|Renderable|ChatComponent)\.class' all.txt | sort -u;
-            grep -E '^net/minecraft/(resources/[A-Za-z]*(Identifier|ResourceLocation)|client/renderer/RenderPipelines|client/KeyMapping|client/input/[A-Za-z]*Event|network/chat/(Component|FontDescription))\.class' all.txt | sort -u; } > out1.txt
-          j(){ javap -classpath "$CP" "$1" 2>&1; }
-          { echo "== Minecraft"; j net.minecraft.client.Minecraft | grep -Ei 'screen|getInstance|execute|Gui |gui\b|getUser|schedule';
-            echo "== Gui"; j net.minecraft.client.gui.Gui | grep -Ei 'screen|public .*\(' | head -80;
-            echo "== Identifier"; j net.minecraft.resources.Identifier | grep 'static';
-            echo "== FriendlyByteBuf"; j net.minecraft.network.FriendlyByteBuf | grep -E 'readBytes|writeBytes|readableBytes|writeUtf|readUtf'; } > out1.txt
-          { for c in 'net.fabricmc.fabric.api.client.screen.v1.ScreenEvents$AfterInit' 'net.fabricmc.fabric.api.client.screen.v1.ScreenEvents$AfterForeground' 'net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking$PlayPayloadHandler' 'net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking$Context' net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents 'net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents$Join' 'net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents$Disconnect' net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents 'net.minecraft.client.gui.components.Button$Builder' net.minecraft.network.codec.StreamCodec net.minecraft.client.User net.minecraft.client.gui.screens.TitleScreen net.minecraft.client.gui.screens.ChatScreen net.minecraft.client.multiplayer.ClientPacketListener net.minecraft.client.gui.components.AbstractWidget net.minecraft.client.Options; do j "$c" | grep -Ev 'composite|fluid' | grep -Ei 'class|interface|abstract|static|sendChat|sendCommand|hideGui|guiScale|public void|public boolean|getName|keyChat|keyCommand' | head -30; echo; done; } > out2.txt
-          { j com.mojang.blaze3d.platform.InputConstants | grep -E 'KEY_(UP|DOWN|P|Y|H|J|K|M|N|RSHIFT|RETURN|ESCAPE|TAB|GRAVE)\b'; grep -c . all.txt; grep -E 'net/minecraft/client/gui/screens/[A-Za-z]+Screen\.class' all.txt | grep -Ei 'disconnect|title|confirm|level|loading|receiving|accept|warning|resource' ; j net.minecraft.client.multiplayer.TransferState; j net.minecraft.client.input.InputWithModifiers; j org.joml.Matrix3x2fStack | grep -E 'pushMatrix|popMatrix'; j org.joml.Matrix3x2f | grep -E 'public org.joml.Matrix3x2f (translate|scale|rotate)\(float'; } > out3.txt
-          for i in 1 2 3; do head -c 65000 out$i.txt > t.txt; gh api repos/${{ github.repository }}/check-runs -f name="probe-$i" -f head_sha=${{ github.sha }} -f status=completed -f conclusion=neutral -f 'output[title]=probe' -f 'output[summary]=sig dump' -F 'output[text]=@t.txt' >/dev/null; done
+          { for c in net.minecraft.client.gui.screens.Screen net.minecraft.client.gui.Font; do j "$c" | grep -E 'class|public|protected' | head -70; echo; done
+            echo "== Minecraft"; j net.minecraft.client.Minecraft | grep -E 'public (final )?[^(]*(player|level|options|gui|font|gameDirectory)\b|getWindow|getSoundManager|getConnection|execute|isSameThread|getResourcePack|disconnect|setScreen|getCurrentServer|getDeltaTracker'
+            echo "== Gui fields"; j net.minecraft.client.gui.Gui | grep -Ei 'hud|chat|screen|toast'
+            echo "== Hud"; j net.minecraft.client.gui.Hud | grep -Ei 'chat|overlay|title|hidden|isHidden|getChat|setOverlayMessage' | head -30
+            echo "== Window"; j com.mojang.blaze3d.platform.Window | grep -E 'getGuiScaled|getWidth|getHeight'
+          } > out1.txt
+          { echo "== ClientPacketListener"; j net.minecraft.client.multiplayer.ClientPacketListener | grep -E 'send(Chat|Command)|getCommands|getOnlinePlayers|getServerData'
+            echo "== ChatScreen private"; j -p net.minecraft.client.gui.screens.ChatScreen | grep -E '(EditBox|String|CommandSuggestions)[ ;]|class'
+            echo "== Button.Builder"; j 'net.minecraft.client.gui.components.Button$Builder'
+            echo "== Component"; j net.minecraft.network.chat.Component | grep -E 'static|getString|copy'
+            echo "== MutableComponent"; j net.minecraft.network.chat.MutableComponent | grep -E 'withStyle|withColor|append'
+            echo "== Style"; j net.minecraft.network.chat.Style | grep -E 'with[A-Z]|EMPTY'
+            echo "== Sounds"; j net.minecraft.client.resources.sounds.SimpleSoundInstance | grep static; j net.minecraft.client.sounds.SoundManager | grep -E ' play'; j net.minecraft.sounds.SoundEvents | grep -E 'UI_BUTTON_CLICK|EXPERIENCE_ORB_PICKUP|NOTE_BLOCK_PLING|NOTE_BLOCK_BELL|NOTE_BLOCK_BASS'
+            echo "== Payload"; j net.minecraft.network.protocol.common.custom.CustomPacketPayload; j 'net.minecraft.network.protocol.common.custom.CustomPacketPayload$Type'
+          } > out2.txt
+          { for c in net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents 'net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents$AllowChat' 'net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents$ModifyChat' net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents 'net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents$Game' net.fabricmc.fabric.api.client.screen.v1.Screens net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents 'net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents$AllowMouseClick'; do j "$c"; echo; done
+          } > out3.txt
+          { for c in net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext net.fabricmc.fabric.api.client.gametest.v1.TestInput net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions; do j "$c"; echo; done
+          } > out4.txt
+          for i in 1 2 3 4; do head -c 65000 out$i.txt > t.txt; gh api repos/${{ github.repository }}/check-runs -f name="probe-$i" -f head_sha=${{ github.sha }} -f status=completed -f conclusion=neutral -f 'output[title]=probe' -f 'output[summary]=sig dump' -F 'output[text]=@t.txt' >/dev/null; done
