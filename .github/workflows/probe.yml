@@ -5,26 +5,56 @@ on:
     paths: ['.github/workflows/probe.yml']
 permissions:
   contents: read
+  checks: write
 jobs:
-  probe:
+  api:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
-      - name: Report upstream versions
-        shell: bash
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: '25' }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: '9.9.4' }
+      - name: Minimal Loom project
         run: |
-          set -u
-          j() { curl -fsSL --max-time 30 -H 'User-Agent: thamburaan-smp-ci/1.0 (github.com/mayamaya24982-boop/MIN-2)' "$1"; }
-          say() { echo "::notice title=$1::$2"; }
-          say paper "$(j https://fill.papermc.io/v3/projects/paper/versions/26.3/builds/latest | jq -c '{id,channel,dl:.downloads["server:default"].name}')"
-          say velocity "$(j https://fill.papermc.io/v3/projects/velocity | jq -c '.versions | to_entries | .[0:3]')"
-          say paper-api "$(j https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/maven-metadata.xml | grep -o '<version>26\.3[^<]*</version>' | tail -4 | tr '\n' ' ')"
-          say velocity-api "$(j https://repo.papermc.io/repository/maven-public/com/velocitypowered/velocity-api/maven-metadata.xml | grep -E '<(release|latest)>' | tr '\n' ' ')"
-          say fabric-loader "$(j https://meta.fabricmc.net/v2/versions/loader | jq -c '[.[]|select(.stable)][0].version')"
-          say fabric-game "$(j https://meta.fabricmc.net/v2/versions/game | jq -c '[.[]|select(.stable)][0:4]|map(.version)')"
-          say fabric-api "$(j https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -o '<version>[^<]*+26\.3</version>' | tail -3 | tr '\n' ' ')"
-          say loom "$(j https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml | grep -E '<(release|latest)>' | tr '\n' ' ')"
-          say loom-versions "$(j https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml | grep -o '<version>[^<]*</version>' | tail -6 | tr '\n' ' ')"
-          say gradle "$(j https://services.gradle.org/versions/current | jq -c '{version, checksum: .checksumUrl, url: .downloadUrl}')"
-          say gradle-sha "$(j $(j https://services.gradle.org/versions/current | jq -r .wrapperChecksumUrl))"
-          say mineflayer "$(j https://registry.npmjs.org/minecraft-protocol/latest | jq -c .version)"
+          mkdir -p p/src/main/java && cd p
+          cat > settings.gradle <<'S'
+          pluginManagement { repositories { maven { url = 'https://maven.fabricmc.net/' }; mavenCentral(); gradlePluginPortal() } }
+          rootProject.name = 'probe'
+          S
+          cat > build.gradle <<'B'
+          plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+          repositories { mavenCentral(); maven { url = 'https://maven.fabricmc.net/' } }
+          loom { }
+          dependencies {
+            minecraft 'com.mojang:minecraft:26.3'
+            implementation 'net.fabricmc:fabric-loader:0.20.1'
+            implementation 'net.fabricmc.fabric-api:fabric-api:0.170.0+26.3'
+          }
+          fabricApi { configureTests { createSourceSet = true; modId = 'probe-test'; enableGameTests = false; enableClientGameTests = true; eula = true } }
+          tasks.register('printCp') { def cp = sourceSets.main.compileClasspath; def gt = sourceSets.gametest.compileClasspath; doLast { println 'CP=' + (cp.files + gt.files).join(':') } }
+          B
+          gradle -q printCp > cp.txt 2> gradle.err || { tail -50 gradle.err; exit 1; }
+          grep '^CP=' cp.txt | cut -c4- > ../cp
+      - name: Dump signatures
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          CP=$(cat cp)
+          tr ':' '\n' < cp > jars
+          MC=$(grep -E 'minecraft.*(merged|clientonly|client)' jars | head -1)
+          : > all.txt
+          for j in $(grep -E 'minecraft' jars); do unzip -Z1 "$j" '*.class' 2>/dev/null >> all.txt || true; done
+          { echo "== jars"; grep -E 'minecraft|fabric-(rendering|key|networking|screen|client-gametest)' jars | xargs -n1 basename;
+            echo "== version.json"; for j in $(grep minecraft jars); do unzip -p "$j" version.json 2>/dev/null && break; done; echo;
+            echo "== gui classes"; grep -E '^net/minecraft/client/gui/(GuiGraphics[A-Za-z]*|Gui|Font|screens/[A-Za-z]*(Title|Connect|Chat|Pause|Join|Multiplayer)[A-Za-z]*Screen|screens/Screen)\.class' all.txt | sort -u;
+            grep -E '^net/minecraft/client/gui/components/(Button|EditBox|AbstractWidget|Renderable|ChatComponent)\.class' all.txt | sort -u;
+            grep -E '^net/minecraft/(resources/[A-Za-z]*(Identifier|ResourceLocation)|client/renderer/RenderPipelines|client/KeyMapping|client/input/[A-Za-z]*Event|network/chat/(Component|FontDescription))\.class' all.txt | sort -u; } > out1.txt
+          C='net.minecraft.client.gui.GuiGraphicsExtractor net.minecraft.client.gui.screens.Screen net.minecraft.client.gui.components.EditBox net.minecraft.client.gui.components.Button net.minecraft.client.KeyMapping net.minecraft.client.KeyMapping$Category net.minecraft.client.multiplayer.ServerData net.minecraft.client.gui.screens.ConnectScreen net.minecraft.client.multiplayer.resolver.ServerAddress net.minecraft.client.input.KeyEvent net.minecraft.client.input.MouseButtonEvent net.minecraft.client.input.CharacterEvent'
+          { for c in $C; do javap -classpath "$CP" "$c" 2>&1 | grep -E '^(public|protected|[a-z].*class)|public .*\(|protected .*\(' | head -150; echo; done; } > out2.txt
+          F='net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry net.fabricmc.fabric.api.client.screen.v1.ScreenEvents net.fabricmc.fabric.api.client.screen.v1.Screens net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions net.fabricmc.fabric.api.client.gametest.v1.TestInput net.minecraft.network.protocol.common.custom.CustomPacketPayload net.minecraft.network.protocol.common.custom.CustomPacketPayload$Type net.minecraft.network.codec.StreamCodec'
+          { for c in $F; do javap -classpath "$CP" "$c" 2>&1 | head -80; echo; done;
+            echo "== Minecraft (selected)"; javap -classpath "$CP" net.minecraft.client.Minecraft | grep -E ' (getInstance|setScreen|setScreenAndShow|screen|options|font|getWindow|player|level|execute|submit|gui|getUser|getCurrentServer|disconnect)\b|getInstance|setScreen' ;
+            javap -classpath "$CP" net.minecraft.client.gui.Font | grep -E 'width|draw|split|lineHeight';
+            javap -classpath "$CP" net.minecraft.network.chat.Component | grep -E 'static .*(literal|translatable)';
+            javap -classpath "$CP" net.minecraft.resources.Identifier | grep -E 'static' | head -10; } > out3.txt
+          for i in 1 2 3; do head -c 65000 out$i.txt > t.txt; gh api repos/${{ github.repository }}/check-runs -f name="probe-$i" -f head_sha=${{ github.sha }} -f status=completed -f conclusion=neutral -f 'output[title]=probe' -f 'output[summary]=sig dump' -F 'output[text]=@t.txt' >/dev/null; done
