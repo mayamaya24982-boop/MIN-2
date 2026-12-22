@@ -1,0 +1,30 @@
+name: toolchain-probe
+on:
+  push:
+    branches: ['arena/**']
+    paths: ['.github/workflows/probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report upstream versions
+        shell: bash
+        run: |
+          set -u
+          j() { curl -fsSL --max-time 30 -H 'User-Agent: thamburaan-smp-ci/1.0 (github.com/mayamaya24982-boop/MIN-2)' "$1"; }
+          say() { echo "::notice title=$1::$2"; }
+          say paper "$(j https://fill.papermc.io/v3/projects/paper/versions/26.3/builds/latest | jq -c '{id,channel,dl:.downloads["server:default"].name}')"
+          say velocity "$(j https://fill.papermc.io/v3/projects/velocity | jq -c '.versions | to_entries | .[0:3]')"
+          say paper-api "$(j https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/maven-metadata.xml | grep -o '<version>26\.3[^<]*</version>' | tail -4 | tr '\n' ' ')"
+          say velocity-api "$(j https://repo.papermc.io/repository/maven-public/com/velocitypowered/velocity-api/maven-metadata.xml | grep -E '<(release|latest)>' | tr '\n' ' ')"
+          say fabric-loader "$(j https://meta.fabricmc.net/v2/versions/loader | jq -c '[.[]|select(.stable)][0].version')"
+          say fabric-game "$(j https://meta.fabricmc.net/v2/versions/game | jq -c '[.[]|select(.stable)][0:4]|map(.version)')"
+          say fabric-api "$(j https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -o '<version>[^<]*+26\.3</version>' | tail -3 | tr '\n' ' ')"
+          say loom "$(j https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml | grep -E '<(release|latest)>' | tr '\n' ' ')"
+          say loom-versions "$(j https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml | grep -o '<version>[^<]*</version>' | tail -6 | tr '\n' ' ')"
+          say gradle "$(j https://services.gradle.org/versions/current | jq -c '{version, checksum: .checksumUrl, url: .downloadUrl}')"
+          say gradle-sha "$(j $(j https://services.gradle.org/versions/current | jq -r .wrapperChecksumUrl))"
+          say mineflayer "$(j https://registry.npmjs.org/minecraft-protocol/latest | jq -c .version)"
