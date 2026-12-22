@@ -12,6 +12,15 @@
     "./web/*": "./src/web/*",
     "./theme.css": "./src/web/theme.css"
   },
-  "dependencies": { "zod": "^4.6.7" },
-  "scripts": { "typecheck": "tsc -p tsconfig.json" }
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^1.0.0"
+  }
 }

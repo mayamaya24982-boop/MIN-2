@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { getConfig, setConfig } from '../src/modules/settings.ts';
 import { testServer, type TestServer } from './helpers.ts';
 
 let t: TestServer;
@@ -113,6 +114,27 @@ describe('minecraft linking and in-game authentication', () => {
     const wrong = await t.request('POST', '/api/game/login', { uuid, password: 'nope-nope', ip: '1.2.3.4' }, { server: true });
     assert.equal(wrong.status, 401);
     await t.ok('POST', '/api/game/login', { uuid, password: a.password, ip: '1.2.3.4' }, { server: true });
+  });
+
+  it('remembers the same IP for a fixed time after a real sign-in, when enabled', async () => {
+    const a = await t.account('remembered');
+    const uuid = await t.inGame(a, 'Remembered');
+    const join = (ip: string) => t.ok('POST', '/api/game/join', { uuid, name: 'Remembered', ip }, { server: true });
+    const signedInAt = async (at: number) => t.ctx.db.run('UPDATE game_sessions SET authenticated_at = ? WHERE uuid = ?', [at, uuid]);
+    assert.equal((await join('127.0.0.1')).status, 'locked', 'off by default');
+
+    await setConfig(t.ctx, 'auth', { ...(await getConfig(t.ctx, 'auth')), rememberIpHours: 1 });
+    await t.ok('POST', '/api/me/play', {}, { token: a.token });
+    assert.equal((await join('5.5.5.5')).method, 'ticket');
+    assert.equal((await join('6.6.6.6')).status, 'locked', 'a different address');
+    const realSignIn = Date.now() - 40 * 60_000;
+    await signedInAt(realSignIn);
+    assert.deepEqual(await join('5.5.5.5'), { status: 'authenticated', method: 'remembered-ip' }, 'the ticket join stored the address');
+    const row = await t.ctx.db.get('SELECT authenticated_at FROM game_sessions WHERE uuid = ?', [uuid]);
+    assert.equal(Number(row!.authenticated_at), realSignIn, 'rejoining does not extend the window');
+    await signedInAt(Date.now() - 61 * 60_000);
+    assert.equal((await join('5.5.5.5')).status, 'locked', 'expired');
+    await setConfig(t.ctx, 'auth', { ...(await getConfig(t.ctx, 'auth')), rememberIpHours: 0 });
   });
 
   it('rejects game API calls without the server key', async () => {

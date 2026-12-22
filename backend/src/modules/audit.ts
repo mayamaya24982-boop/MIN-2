@@ -8,6 +8,12 @@ export async function audit(ctx: Ctx, actor: Actor, action: string, target = '',
   );
 }
 
+/** An actor for actions a player takes on their own account. */
+export async function playerActor(ctx: Ctx, accountId: string, ip?: string): Promise<Actor> {
+  const row = await ctx.db.get('SELECT username FROM accounts WHERE id = ?', [accountId]);
+  return { id: accountId, name: row?.username ?? accountId, ip };
+}
+
 export async function recordEvent(ctx: Ctx, kind: string, message: string) {
   await ctx.db.run('INSERT INTO events (id, kind, message, created_at) VALUES (?,?,?,?)', [newId(), kind, message.slice(0, 300), Date.now()]);
 }

@@ -61,6 +61,8 @@ describe('real-time events', () => {
 
   it('streams server-sent events to a signed-in browser', async () => {
     const a = await t.citizen('sse_user', 'Sse', 'User');
+    const listeners = () => (t.ctx.bus as any).listeners.size as number;
+    const before = listeners();
     const controller = new AbortController();
     const res = await fetch(`http://${base}/api/events`, { headers: { authorization: `Bearer ${a.token}` }, signal: controller.signal });
     assert.equal(res.headers.get('content-type'), 'text/event-stream');
@@ -69,6 +71,9 @@ describe('real-time events', () => {
     await t.ok('POST', '/api/phone/bank.withdraw', { amount: 10 }, { token: a.token });
     let text = '';
     while (!text.includes('wallet.changed')) text += new TextDecoder().decode((await reader.read()).value);
+    assert.equal(listeners(), before + 1);
     controller.abort();
+    for (let i = 0; i < 40 && listeners() > before; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(listeners(), before, 'disconnecting removes the subscription');
   });
 });

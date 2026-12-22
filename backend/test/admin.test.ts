@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { restoreBackup, backupPath } from '../src/modules/backup.ts';
+import { restoreBackup, backupPath, TABLES } from '../src/modules/backup.ts';
 import { freshDatabase, testServer, type TestServer } from './helpers.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'thb-persist-'));
@@ -121,6 +121,14 @@ describe('UI studio', () => {
 });
 
 describe('backup and restore', () => {
+  it('covers every table in the schema', async () => {
+    const rows = await t.ctx.db.all(t.ctx.db.dialect === 'sqlite'
+      ? "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+      : "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'");
+    const schema = rows.map((r) => String(r.name)).filter((n) => n !== 'schema_migrations').sort();
+    assert.deepEqual([...TABLES].sort(), schema);
+  });
+
   it('round-trips the whole database', async () => {
     const p = await t.citizen('backup_me', 'Back', 'Up');
     const made = await t.ok('POST', '/api/admin/backups', {}, { token: owner.token });

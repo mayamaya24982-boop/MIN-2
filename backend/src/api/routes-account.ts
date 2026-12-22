@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { permissionsFor, ROLE_LABELS } from '@thamburaan/shared/roles';
+import { hasPermission, permissionsFor, ROLE_LABELS } from '@thamburaan/shared/roles';
 import { z } from 'zod';
 import { createSession, listSessions, revokeAllSessions, revokeSession } from '../authentication/sessions.ts';
 import { verifyPassword } from '../authentication/passwords.ts';
@@ -9,6 +9,9 @@ import { createCharacter, deleteCharacter, listCharacters, selectCharacter } fro
 import type { Ctx } from '../modules/context.ts';
 import { changePassword, checkLogin, createAccount, issueRecoveryCodes, issueTicket, linkForAccount, recoverAccount, redeemLinkCode, unlink } from '../modules/identity.ts';
 import { requireAuth, requireCharacter, sessionCookie, setSession } from './http.ts';
+import { playerSettings, savePlayerSettings } from '../modules/playersettings.ts';
+import { getConfig } from '../modules/settings.ts';
+import { publishedDoc } from '../modules/uistudio.ts';
 import { phoneAction } from '../phone/actions.ts';
 import { phoneView } from '../phone/views.ts';
 
@@ -28,6 +31,9 @@ export function accountRoutes(app: FastifyInstance, ctx: Ctx) {
     const account = await createAccount(ctx, body.username, body.password);
     const session = await openSession(request, account.id, body.kind, false);
     if (body.kind === 'web') setSession(reply, session.token, session.ttlMs);
+    // Registering also signs the player in.
+    await ctx.db.run('UPDATE accounts SET last_login_at = ? WHERE id = ?', [Date.now(), account.id]);
+    await audit(ctx, { id: account.id, name: account.username, ip: request.ip }, 'auth.register', account.id, { kind: body.kind });
     return { account: { id: account.id, username: account.username, role: account.role }, recoveryCodes: account.recoveryCodes, token: body.kind === 'client' ? session.token : undefined };
   });
 
@@ -61,7 +67,22 @@ export function accountRoutes(app: FastifyInstance, ctx: Ctx) {
       sessionId: session.id,
       link: (await linkForAccount(ctx, account.id)) ?? null,
       characters: await listCharacters(ctx, account.id),
+      maxCharacters: (await getConfig(ctx, 'server')).maxCharacters,
+      adminUrl: hasPermission(account.role, 'dashboard.view') ? ctx.config.adminUrl : null,
+      minecraftAddress: ctx.config.minecraftAddress,
     };
+  });
+
+  // Personal HUD layout: only presentation overrides, never on components an admin locked.
+  app.get('/api/me/hud', async (request) => {
+    const { account } = await requireAuth(ctx, request);
+    return { published: await publishedDoc(ctx, 'hud'), overrides: await playerSettings(ctx, account.id, 'hud') };
+  });
+
+  app.put('/api/me/hud', async (request) => {
+    const { account } = await requireAuth(ctx, request);
+    const { overrides } = z.object({ overrides: z.record(z.string(), z.unknown()) }).parse(request.body);
+    return { overrides: await savePlayerSettings(ctx, account.id, 'hud', overrides) };
   });
 
   app.post('/api/me/password', async (request) => {

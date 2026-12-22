@@ -1,7 +1,7 @@
 import { assertNotBanned, checkLogin, consumeTicket, linkCodeFor, linkForUuid } from './identity.ts';
 import { ACCOUNT_COLUMNS, type Account } from '../authentication/sessions.ts';
 import { forbidden, unauthorized } from '../lib/errors.ts';
-import { audit } from './audit.ts';
+import { audit, playerActor } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { getConfig } from './settings.ts';
 
@@ -13,13 +13,15 @@ export type JoinResult =
 
 const accountById = (ctx: Ctx, id: string) => ctx.db.get<Account>(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE id = ?`, [id]);
 
-async function start(ctx: Ctx, uuid: string, accountId: string, ip: string, method: string) {
+async function start(ctx: Ctx, uuid: string, accountId: string, ip: string, method: string, authenticatedAt = Date.now()) {
   await ctx.db.run(
     `INSERT INTO game_sessions (uuid, account_id, ip, method, authenticated_at, ended_at) VALUES (?,?,?,?,?,NULL)
      ON CONFLICT (uuid) DO UPDATE SET account_id = excluded.account_id, ip = excluded.ip, method = excluded.method, authenticated_at = excluded.authenticated_at, ended_at = NULL`,
-    [uuid, accountId, ip, method, Date.now()],
+    [uuid, accountId, ip, method, authenticatedAt],
   );
-  await audit(ctx, { id: accountId, name: 'player', ip }, 'game.authenticated', uuid, { method });
+  // Every successful sign-in remembers the address for the remember-this-IP rule.
+  await ctx.db.run('UPDATE minecraft_links SET last_ip = ? WHERE uuid = ?', [ip, uuid]);
+  await audit(ctx, await playerActor(ctx, accountId, ip), 'game.authenticated', uuid, { method });
 }
 
 /**
@@ -48,7 +50,8 @@ export async function join(ctx: Ctx, input: { uuid: string; name: string; ip: st
   if (rememberIpHours > 0 && link.last_ip === input.ip) {
     const previous = await ctx.db.get('SELECT authenticated_at FROM game_sessions WHERE uuid = ? AND account_id = ?', [input.uuid, account.id]);
     if (previous && Date.now() - previous.authenticated_at < rememberIpHours * 3_600_000) {
-      await start(ctx, input.uuid, account.id, input.ip, 'remembered-ip');
+      // Keep the time of the real sign-in, so rejoining does not extend the window.
+      await start(ctx, input.uuid, account.id, input.ip, 'remembered-ip', previous.authenticated_at);
       return { status: 'authenticated', method: 'remembered-ip' };
     }
   }
@@ -62,7 +65,6 @@ export async function redeemWaiting(ctx: Ctx, uuid: string, ip: string): Promise
   const account = (await accountById(ctx, link.account_id))!;
   assertNotBanned(account);
   await start(ctx, uuid, account.id, ip, 'ticket');
-  await ctx.db.run('UPDATE minecraft_links SET last_ip = ? WHERE uuid = ?', [ip, uuid]);
   return true;
 }
 
@@ -74,7 +76,6 @@ export async function gameLogin(ctx: Ctx, uuid: string, password: string, ip: st
   const { username } = (await ctx.db.get('SELECT username FROM accounts WHERE id = ?', [link.account_id]))!;
   const account = await checkLogin(ctx, username, password, ip);
   await start(ctx, uuid, account.id, ip, 'password');
-  await ctx.db.run('UPDATE minecraft_links SET last_ip = ? WHERE uuid = ?', [ip, uuid]);
 }
 
 export async function quit(ctx: Ctx, uuid: string) {

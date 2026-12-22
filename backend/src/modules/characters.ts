@@ -1,6 +1,6 @@
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/util.ts';
-import { audit } from './audit.ts';
+import { audit, playerActor } from './audit.ts';
 import type { Ctx } from './context.ts';
 import { getConfig } from './settings.ts';
 
@@ -72,7 +72,7 @@ export async function createCharacter(ctx: Ctx, accountId: string, input: { firs
     await ctx.db.run('INSERT INTO wallets (character_id, cash, bank) VALUES (?,?,?)', [id, economy.startingCash, economy.startingBank]);
     if (!(await activeCharacterId(ctx, accountId))) await setActive(ctx, accountId, id);
   });
-  await audit(ctx, { id: accountId, name: 'player' }, 'character.created', id, { name: `${firstName} ${lastName}` });
+  await audit(ctx, await playerActor(ctx, accountId), 'character.created', id, { name: `${firstName} ${lastName}` });
   await notifyCharacterChanged(ctx, accountId);
   return (await getCharacter(ctx, id))!;
 }
@@ -110,6 +110,6 @@ export async function deleteCharacter(ctx: Ctx, accountId: string, characterId: 
     const next = await ctx.db.get('SELECT id FROM characters WHERE account_id = ? AND deleted_at IS NULL ORDER BY slot LIMIT 1', [accountId]);
     await setActive(ctx, accountId, next?.id ?? null);
   });
-  await audit(ctx, { id: accountId, name: 'player' }, 'character.deleted', characterId, { name: c.name });
+  await audit(ctx, await playerActor(ctx, accountId), 'character.deleted', characterId, { name: c.name });
   await notifyCharacterChanged(ctx, accountId);
 }
